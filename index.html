@@ -62,10 +62,9 @@
   <section id="step2" class="card hidden">
     <div class="layouts" id="layouts"></div>
     <div class="row">
-      <label class="inline">Background <input id="bgc" type="color" value="#ffffff"></label>
     </div>
     <div class="stage"><canvas id="canvas"></canvas></div>
-    <p class="hint" id="swapHint">Drag photos to move them — they snap to edges and each other. Drag the corner handle to resize. Overlap them freely.</p>
+    <p class="hint" id="swapHint">Drag photos to move them — they snap to edges and each other. Drag the corner handle to resize. Photos can’t overlap.</p>
     <div class="row">
       <button id="back" class="btn">← Back</button>
       <span class="spacer"></span>
@@ -131,7 +130,7 @@ function show(n) {
 
 // ---------- Step 2 ----------
 let W = OUT_W, H = 0, items = [], guides = [], drag = null;
-const SNAP_PX = 10, HANDLE = 48;
+const SNAP_PX = 16, HANDLE = 48;
 
 function layoutName(k, n) {
   if (k === 1) return n === 1 ? 'Single' : 'Stacked (on top)';
@@ -172,7 +171,7 @@ function applyLayout() {
 function draw(ui = true) {
   const c = $('canvas'), ctx = c.getContext('2d');
   c.width = W; c.height = H;
-  ctx.fillStyle = $('bgc').value;
+  ctx.fillStyle = '#fff';
   ctx.fillRect(0, 0, W, H);
   for (const it of items) ctx.drawImage(it.im.el, it.x, it.y, it.w, it.h);
   if (!ui) return;
@@ -191,6 +190,23 @@ function draw(ui = true) {
     if (g.v) { ctx.moveTo(g.p, 0); ctx.lineTo(g.p, H); } else { ctx.moveTo(0, g.p); ctx.lineTo(W, g.p); }
     ctx.stroke();
   }
+}
+
+const EPS = 0.5;
+const hit = (a, b) => a.x < b.x + b.w - EPS && b.x < a.x + a.w - EPS && a.y < b.y + b.h - EPS && b.y < a.y + a.h - EPS;
+const collides = (r, skip) => items.some((o, i) => i !== skip && hit(r, o));
+
+// Move r along one axis toward `to`, stopping flush against any photo in the way.
+function slide(r, skip, axis, to) {
+  const k = axis, l = axis === 'x' ? 'w' : 'h', c = axis === 'x' ? 'y' : 'x', cl = axis === 'x' ? 'h' : 'w';
+  let v = to;
+  for (let i = 0; i < items.length; i++) {
+    const o = items[i];
+    if (i === skip || !(r[c] < o[c] + o[cl] - EPS && o[c] < r[c] + r[cl] - EPS)) continue;
+    if (to > r[k] && o[k] >= r[k] + r[l] - EPS) v = Math.min(v, o[k] - r[l]);
+    else if (to < r[k] && o[k] + o[l] <= r[k] + EPS) v = Math.max(v, o[k] + o[l]);
+  }
+  return v;
 }
 
 // Find the closest snap target for any of `edges` among `targets`.
@@ -252,14 +268,27 @@ cv.addEventListener('pointermove', e => {
     const sy = snap([y, y + it.h / 2, y + it.h], targets(drag.idx, 'y'), th);
     if (sx) { x += sx.d; guides.push({ v: true, p: sx.p }); }
     if (sy) { y += sy.d; guides.push({ v: false, p: sy.p }); }
-    it.x = Math.min(Math.max(x, 0), Math.max(W - it.w, 0));
-    it.y = Math.min(Math.max(y, 0), Math.max(H - it.h, 0));
+    x = Math.min(Math.max(x, 0), Math.max(W - it.w, 0));
+    y = Math.min(Math.max(y, 0), Math.max(H - it.h, 0));
+    it.x = slide(it, drag.idx, 'x', x);
+    it.y = slide(it, drag.idx, 'y', y);
+    if (it.x !== x) guides = guides.filter(g => !g.v);
+    if (it.y !== y) guides = guides.filter(g => g.v);
   } else {
     let right = p.x;
     const sx = snap([right], targets(drag.idx, 'x'), th);
     if (sx) { right += sx.d; guides.push({ v: true, p: sx.p }); }
     let w = Math.min(Math.max(right - it.x, 60), W - it.x);
     w = Math.min(w, (H - it.y) * drag.ratio);
+    let lo = it.w, hi = w;       // lo is known to be free of overlap
+    if (collides({ x: it.x, y: it.y, w, h: w / drag.ratio }, drag.idx)) {
+      if (w < lo) lo = w, hi = w;
+      else for (let n = 0; n < 14; n++) {
+        const m = (lo + hi) / 2;
+        if (collides({ x: it.x, y: it.y, w: m, h: m / drag.ratio }, drag.idx)) hi = m; else lo = m;
+      }
+      w = lo;
+    }
     it.w = w; it.h = w / drag.ratio;
   }
   draw();
@@ -269,7 +298,6 @@ const end = () => { if (drag) { drag = null; guides = []; cv.style.cursor = 'gra
 cv.addEventListener('pointerup', end);
 cv.addEventListener('pointercancel', end);
 window.addEventListener('resize', () => !$('step2').classList.contains('hidden') && draw());
-$('bgc').oninput = () => draw();
 
 // ---------- Export ----------
 function getBlob() {
