@@ -33,7 +33,7 @@
   .layouts button.on { border-color:var(--accent); background:var(--accent); color:#fff; }
   label.inline { display:flex; align-items:center; gap:8px; font-size:.9rem; color:var(--muted); }
   .stage { margin-top:16px; text-align:center; }
-  canvas { max-width:100%; max-height:65vh; border-radius:6px; cursor:pointer; box-shadow:0 1px 6px rgba(0,0,0,.15); }
+  canvas { max-width:100%; max-height:65vh; border-radius:6px; cursor:grab; touch-action:none; box-shadow:0 1px 6px rgba(0,0,0,.15); }
   .hint { font-size:.85rem; color:var(--muted); margin-top:8px; }
   .msg { font-size:.9rem; color:var(--muted); min-height:1.5em; margin-top:8px; }
 </style>
@@ -62,11 +62,10 @@
   <section id="step2" class="card hidden">
     <div class="layouts" id="layouts"></div>
     <div class="row">
-      <label class="inline">Gap <input id="gap" type="range" min="0" max="60" value="12"></label>
       <label class="inline">Background <input id="bgc" type="color" value="#ffffff"></label>
     </div>
     <div class="stage"><canvas id="canvas"></canvas></div>
-    <p class="hint" id="swapHint">Tap one photo, then another, to swap their positions.</p>
+    <p class="hint" id="swapHint">Drag photos to move them — they snap to edges and each other. Drag the corner handle to resize. Overlap them freely.</p>
     <div class="row">
       <button id="back" class="btn">← Back</button>
       <span class="spacer"></span>
@@ -116,7 +115,9 @@ function renderThumbs() {
 $('next').onclick = () => {
   perRow = imgs.length <= 3 ? imgs.length : Math.ceil(imgs.length / 2);
   selected = -1;
+  items = [];
   buildLayouts();
+  applyLayout();
   show(2);
 };
 $('back').onclick = () => show(1);
@@ -129,6 +130,9 @@ function show(n) {
 }
 
 // ---------- Step 2 ----------
+let W = OUT_W, H = 0, items = [], guides = [], drag = null;
+const SNAP_PX = 10, HANDLE = 48;
+
 function layoutName(k, n) {
   if (k === 1) return n === 1 ? 'Single' : 'Stacked (on top)';
   if (k === n) return 'Side by side';
@@ -138,71 +142,139 @@ function layoutName(k, n) {
 function buildLayouts() {
   const n = imgs.length;
   $('layouts').innerHTML = '';
-  $('swapHint').classList.toggle('hidden', n < 2);
   for (let k = 1; k <= n; k++) {
-    if (n === 1 && k > 1) break;
     const b = document.createElement('button');
     b.textContent = layoutName(k, n);
     b.className = k === perRow ? 'on' : '';
-    b.onclick = () => { perRow = k; buildLayouts(); draw(); };
+    b.onclick = () => { perRow = k; buildLayouts(); applyLayout(); draw(); };
     $('layouts').appendChild(b);
+    if (n === 1) break;
   }
 }
 
-// Rows of images share a height so every orientation fits without cropping.
-function draw() {
-  const gap = +$('gap').value, c = $('canvas'), ctx = c.getContext('2d');
-  const rows = [];
-  for (let i = 0; i < imgs.length; i += perRow) rows.push(imgs.slice(i, i + perRow).map((im, j) => i + j));
+// Presets: rows of photos sharing a height, edge to edge, so any orientation fits.
+function applyLayout() {
+  const order = items.length ? items.map(it => it.im) : imgs;
+  items = [];
+  let y = 0;
+  for (let i = 0; i < order.length; i += perRow) {
+    const row = order.slice(i, i + perRow);
+    const ratios = row.map(im => im.el.naturalWidth / im.el.naturalHeight);
+    const h = W / ratios.reduce((a, b) => a + b, 0);
+    let x = 0;
+    row.forEach((im, j) => { const w = ratios[j] * h; items.push({ im, x, y, w, h }); x += w; });
+    y += h;
+  }
+  H = Math.round(y);
+  selected = -1;
+}
 
-  const plan = rows.map(r => {
-    const ratios = r.map(i => imgs[i].el.naturalWidth / imgs[i].el.naturalHeight);
-    const h = (OUT_W - gap * (r.length + 1)) / ratios.reduce((a, b) => a + b, 0);
-    return { r, ratios, h };
-  });
-  c.width = OUT_W;
-  c.height = Math.round(plan.reduce((s, p) => s + p.h, 0) + gap * (plan.length + 1));
-
+function draw(ui = true) {
+  const c = $('canvas'), ctx = c.getContext('2d');
+  c.width = W; c.height = H;
   ctx.fillStyle = $('bgc').value;
-  ctx.fillRect(0, 0, c.width, c.height);
-  rects = [];
-  let y = gap;
-  for (const p of plan) {
-    let x = gap;
-    p.r.forEach((i, j) => {
-      const w = p.ratios[j] * p.h;
-      ctx.drawImage(imgs[i].el, x, y, w, p.h);
-      rects.push({ i, x, y, w, h: p.h });
-      if (i === selected) {
-        ctx.lineWidth = 12; ctx.strokeStyle = '#2f6fed';
-        ctx.strokeRect(x + 6, y + 6, w - 12, p.h - 12);
-      }
-      x += w + gap;
-    });
-    y += p.h + gap;
+  ctx.fillRect(0, 0, W, H);
+  for (const it of items) ctx.drawImage(it.im.el, it.x, it.y, it.w, it.h);
+  if (!ui) return;
+  const sc = W / c.getBoundingClientRect().width || 1;
+  const it = items[selected];
+  if (it) {
+    ctx.lineWidth = 3 * sc; ctx.strokeStyle = '#2f6fed';
+    ctx.strokeRect(it.x, it.y, it.w, it.h);
+    ctx.fillStyle = '#2f6fed';
+    const hs = 18 * sc;
+    ctx.fillRect(it.x + it.w - hs, it.y + it.h - hs, hs, hs);
+  }
+  ctx.strokeStyle = '#ff3b8d'; ctx.lineWidth = 2 * sc;
+  for (const g of guides) {
+    ctx.beginPath();
+    if (g.v) { ctx.moveTo(g.p, 0); ctx.lineTo(g.p, H); } else { ctx.moveTo(0, g.p); ctx.lineTo(W, g.p); }
+    ctx.stroke();
   }
 }
 
-$('canvas').addEventListener('click', e => {
-  if (imgs.length < 2) return;
-  const c = e.currentTarget, b = c.getBoundingClientRect();
-  const x = (e.clientX - b.left) * c.width / b.width, y = (e.clientY - b.top) * c.height / b.height;
-  const hit = rects.find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
-  if (!hit) return;
-  if (selected === -1) selected = hit.i;
-  else {
-    [imgs[selected], imgs[hit.i]] = [imgs[hit.i], imgs[selected]];
-    selected = -1;
+// Find the closest snap target for any of `edges` among `targets`.
+function snap(edges, targets, th) {
+  let best = null;
+  for (const e of edges) for (const t of targets) {
+    const d = t - e;
+    if (Math.abs(d) <= th && (!best || Math.abs(d) < Math.abs(best.d))) best = { d, p: t };
+  }
+  return best;
+}
+
+function targets(skip, axis) {
+  const size = axis === 'x' ? W : H, t = [0, size / 2, size];
+  items.forEach((o, i) => {
+    if (i === skip) return;
+    const p = axis === 'x' ? o.x : o.y, l = axis === 'x' ? o.w : o.h;
+    t.push(p, p + l / 2, p + l);
+  });
+  return t;
+}
+
+const cv = $('canvas');
+function pt(e) {
+  const b = cv.getBoundingClientRect();
+  return { x: (e.clientX - b.left) * W / b.width, y: (e.clientY - b.top) * H / b.height, sc: W / b.width };
+}
+
+cv.addEventListener('pointerdown', e => {
+  const p = pt(e);
+  // Resize handle of the currently selected photo takes priority.
+  const s = items[selected];
+  let mode = 'move', idx = -1;
+  if (s && p.x >= s.x + s.w - HANDLE * p.sc && p.x <= s.x + s.w && p.y >= s.y + s.h - HANDLE * p.sc && p.y <= s.y + s.h) {
+    mode = 'resize'; idx = selected;
+  } else {
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (p.x >= it.x && p.x <= it.x + it.w && p.y >= it.y && p.y <= it.y + it.h) { idx = i; break; }
+    }
+    if (idx < 0) { selected = -1; draw(); return; }
+    items.push(items.splice(idx, 1)[0]);   // bring to front
+    idx = selected = items.length - 1;
+  }
+  const it = items[idx];
+  drag = { mode, idx, ox: p.x - it.x, oy: p.y - it.y, ratio: it.w / it.h };
+  cv.setPointerCapture(e.pointerId);
+  cv.style.cursor = 'grabbing';
+  draw();
+});
+
+cv.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const p = pt(e), it = items[drag.idx], th = SNAP_PX * p.sc;
+  guides = [];
+  if (drag.mode === 'move') {
+    let x = p.x - drag.ox, y = p.y - drag.oy;
+    const sx = snap([x, x + it.w / 2, x + it.w], targets(drag.idx, 'x'), th);
+    const sy = snap([y, y + it.h / 2, y + it.h], targets(drag.idx, 'y'), th);
+    if (sx) { x += sx.d; guides.push({ v: true, p: sx.p }); }
+    if (sy) { y += sy.d; guides.push({ v: false, p: sy.p }); }
+    it.x = Math.min(Math.max(x, 0), Math.max(W - it.w, 0));
+    it.y = Math.min(Math.max(y, 0), Math.max(H - it.h, 0));
+  } else {
+    let right = p.x;
+    const sx = snap([right], targets(drag.idx, 'x'), th);
+    if (sx) { right += sx.d; guides.push({ v: true, p: sx.p }); }
+    let w = Math.min(Math.max(right - it.x, 60), W - it.x);
+    w = Math.min(w, (H - it.y) * drag.ratio);
+    it.w = w; it.h = w / drag.ratio;
   }
   draw();
 });
-$('gap').oninput = draw;
-$('bgc').oninput = draw;
+
+const end = () => { if (drag) { drag = null; guides = []; cv.style.cursor = 'grab'; draw(); } };
+cv.addEventListener('pointerup', end);
+cv.addEventListener('pointercancel', end);
+window.addEventListener('resize', () => !$('step2').classList.contains('hidden') && draw());
+$('bgc').oninput = () => draw();
 
 // ---------- Export ----------
 function getBlob() {
-  const s = selected; selected = -1; draw(); selected = s;   // export without highlight
-  return new Promise(res => $('canvas').toBlob(b => { draw(); res(b); }, 'image/jpeg', 0.92));
+  draw(false);
+  return new Promise(res => cv.toBlob(b => { draw(); res(b); }, 'image/jpeg', 0.92));
 }
 
 $('download').onclick = async () => {
