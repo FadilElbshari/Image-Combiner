@@ -63,6 +63,7 @@
     <p class="hint" id="swapHint">Drag a photo onto another to swap their positions.</p>
     <div class="row">
       <button id="back" class="btn">← Back</button>
+      <button id="orient" class="btn">Vertical view</button>
       <span class="spacer"></span>
       <button id="share" class="btn">Share</button>
       <button id="download" class="btn primary">Download</button>
@@ -72,7 +73,8 @@
 </main>
 
 <script>
-const MAX = 6, W = 2400;
+const MAX = 6, BASE = 2400;
+let W = BASE, vertical = false;
 const $ = id => document.getElementById(id);
 let imgs = [];        // { url, el } in display order
 let rects = [];       // drawn rects for hit testing
@@ -109,6 +111,11 @@ $('next').onclick = () => {
   placeInitial();
   show(2);
 };
+$('orient').onclick = () => {
+  vertical = !vertical;
+  $('orient').textContent = vertical ? 'Horizontal view' : 'Vertical view';
+  layout(); draw();
+};
 $('back').onclick = () => show(1);
 
 function show(n) {
@@ -125,15 +132,22 @@ let items = [], H = 0, drag = null;
 // orientation fits exactly and the canvas is only as big as the photos.
 function layout() {
   const n = items.length, k = n <= 3 ? n : Math.ceil(n / 2);
-  let y = 0;
+  const ar = it => it.im.el.naturalWidth / it.im.el.naturalHeight;
+  // Horizontal: rows share a height and span BASE wide. Vertical: columns share a width and span BASE tall.
+  let pos = 0;
   for (let i = 0; i < n; i += k) {
-    const row = items.slice(i, i + k);
-    const h = W / row.reduce((s, it) => s + it.im.el.naturalWidth / it.im.el.naturalHeight, 0);
-    let x = 0;
-    for (const it of row) { it.x = x; it.y = y; it.h = h; it.w = h * it.im.el.naturalWidth / it.im.el.naturalHeight; x += it.w; }
-    y += h;
+    const grp = items.slice(i, i + k);
+    let off = 0, size;
+    if (!vertical) {
+      size = BASE / grp.reduce((s, it) => s + ar(it), 0);
+      for (const it of grp) { it.h = size; it.w = size * ar(it); it.x = off; it.y = pos; off += it.w; }
+    } else {
+      size = BASE / grp.reduce((s, it) => s + 1 / ar(it), 0);
+      for (const it of grp) { it.w = size; it.h = size / ar(it); it.x = pos; it.y = off; off += it.h; }
+    }
+    pos += size;
   }
-  H = Math.round(y);
+  if (vertical) { W = Math.round(pos); H = BASE; } else { W = BASE; H = Math.round(pos); }
 }
 function placeInitial() { items = imgs.map(im => ({ im, x: 0, y: 0, w: 0, h: 0 })); layout(); }
 
