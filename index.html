@@ -28,9 +28,6 @@
   button.btn { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
   button.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
   button.btn:disabled { opacity:.45; cursor:not-allowed; }
-  .layouts { display:flex; flex-wrap:wrap; gap:8px; }
-  .layouts button { font:inherit; font-size:.9rem; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
-  .layouts button.on { border-color:var(--accent); background:var(--accent); color:#fff; }
   label.inline { display:flex; align-items:center; gap:8px; font-size:.9rem; color:var(--muted); }
   .stage { margin-top:16px; text-align:center; }
   canvas { max-width:100%; max-height:65vh; border-radius:6px; cursor:grab; touch-action:none; box-shadow:0 1px 6px rgba(0,0,0,.15); }
@@ -60,11 +57,10 @@
 
   <!-- Step 2: arrange -->
   <section id="step2" class="card hidden">
-    <div class="layouts" id="layouts"></div>
     <div class="row">
     </div>
     <div class="stage"><canvas id="canvas"></canvas></div>
-    <p class="hint" id="swapHint">Drag photos to move them — they snap to edges and each other. Drag the corner handle to resize. Photos can’t overlap.</p>
+    <p class="hint" id="swapHint">Drag photos anywhere — their edges snap to each other automatically. Drag the corner handle to resize. Photos can’t overlap.</p>
     <div class="row">
       <button id="back" class="btn">← Back</button>
       <span class="spacer"></span>
@@ -76,11 +72,10 @@
 </main>
 
 <script>
-const MAX = 6, OUT_W = 2400;
+const MAX = 6, W = 2400, H = 2400;   // W x H is the free workspace; export crops to the photos
 const $ = id => document.getElementById(id);
 let imgs = [];        // { url, el } in display order
-let perRow = 1;       // images per row
-let selected = -1;    // index chosen for swapping
+let selected = -1;    // index of the photo being edited
 let rects = [];       // drawn rects for hit testing
 
 // ---------- Step 1 ----------
@@ -112,11 +107,8 @@ function renderThumbs() {
 }
 
 $('next').onclick = () => {
-  perRow = imgs.length <= 3 ? imgs.length : Math.ceil(imgs.length / 2);
   selected = -1;
-  items = [];
-  buildLayouts();
-  applyLayout();
+  placeInitial();
   show(2);
 };
 $('back').onclick = () => show(1);
@@ -129,42 +121,20 @@ function show(n) {
 }
 
 // ---------- Step 2 ----------
-let W = OUT_W, H = 0, items = [], guides = [], drag = null;
+let items = [], guides = [], drag = null;
 const SNAP_PX = 16, HANDLE = 48;
 
-function layoutName(k, n) {
-  if (k === 1) return n === 1 ? 'Single' : 'Stacked (on top)';
-  if (k === n) return 'Side by side';
-  return `${k} per row`;
-}
-
-function buildLayouts() {
-  const n = imgs.length;
-  $('layouts').innerHTML = '';
-  for (let k = 1; k <= n; k++) {
-    const b = document.createElement('button');
-    b.textContent = layoutName(k, n);
-    b.className = k === perRow ? 'on' : '';
-    b.onclick = () => { perRow = k; buildLayouts(); applyLayout(); draw(); };
-    $('layouts').appendChild(b);
-    if (n === 1) break;
-  }
-}
-
-// Presets: rows of photos sharing a height, edge to edge, so any orientation fits.
-function applyLayout() {
-  const order = items.length ? items.map(it => it.im) : imgs;
+// Start with photos laid out loosely in the workspace, ready to be dragged into place.
+function placeInitial() {
   items = [];
-  let y = 0;
-  for (let i = 0; i < order.length; i += perRow) {
-    const row = order.slice(i, i + perRow);
-    const ratios = row.map(im => im.el.naturalWidth / im.el.naturalHeight);
-    const h = W / ratios.reduce((a, b) => a + b, 0);
-    let x = 0;
-    row.forEach((im, j) => { const w = ratios[j] * h; items.push({ im, x, y, w, h }); x += w; });
-    y += h;
+  let x = 40, y = 40, rowH = 0;
+  for (const im of imgs) {
+    const r = im.el.naturalWidth / im.el.naturalHeight, big = 760;
+    const w = r >= 1 ? big : big * r, h = w / r;
+    if (x + w > W - 40) { x = 40; y += rowH + 40; rowH = 0; }
+    items.push({ im, x, y, w, h });
+    x += w + 40; rowH = Math.max(rowH, h);
   }
-  H = Math.round(y);
   selected = -1;
 }
 
@@ -301,8 +271,15 @@ window.addEventListener('resize', () => !$('step2').classList.contains('hidden')
 
 // ---------- Export ----------
 function getBlob() {
-  draw(false);
-  return new Promise(res => cv.toBlob(b => { draw(); res(b); }, 'image/jpeg', 0.92));
+  // Crop to the bounding box of the photos so no empty workspace is exported.
+  const x0 = Math.min(...items.map(i => i.x)), y0 = Math.min(...items.map(i => i.y));
+  const x1 = Math.max(...items.map(i => i.x + i.w)), y1 = Math.max(...items.map(i => i.y + i.h));
+  const out = document.createElement('canvas');
+  out.width = Math.round(x1 - x0); out.height = Math.round(y1 - y0);
+  const ctx = out.getContext('2d');
+  ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, out.width, out.height);
+  for (const it of items) ctx.drawImage(it.im.el, it.x - x0, it.y - y0, it.w, it.h);
+  return new Promise(res => out.toBlob(res, 'image/jpeg', 0.92));
 }
 
 $('download').onclick = async () => {
