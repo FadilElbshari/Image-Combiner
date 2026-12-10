@@ -1,0 +1,227 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Photo Combiner</title>
+<style>
+  :root { --bg:#f6f6f4; --card:#fff; --ink:#1c1c1c; --muted:#6b6b6b; --accent:#2f6fed; --line:#ddd; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#151515; --card:#212121; --ink:#eee; --muted:#9a9a9a; --accent:#5b8cff; --line:#383838; }
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width:760px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:1.5rem; margin:0 0 4px; }
+  p.sub { margin:0 0 20px; color:var(--muted); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .hidden { display:none !important; }
+  .drop { display:block; border:2px dashed var(--line); border-radius:10px; padding:32px 16px; text-align:center; cursor:pointer; }
+  .drop:hover { border-color:var(--accent); }
+  .drop input { display:none; }
+  .thumbs { display:grid; grid-template-columns:repeat(auto-fill, minmax(90px, 1fr)); gap:8px; margin-top:16px; }
+  .thumbs div { position:relative; aspect-ratio:1; border-radius:8px; overflow:hidden; background:var(--line); }
+  .thumbs img { width:100%; height:100%; object-fit:cover; display:block; }
+  .thumbs button { position:absolute; top:4px; right:4px; width:26px; height:26px; padding:0; border-radius:50%; border:0; background:rgba(0,0,0,.6); color:#fff; cursor:pointer; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; margin-top:16px; }
+  .spacer { flex:1; }
+  button.btn { font:inherit; padding:10px 18px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  button.btn.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.btn:disabled { opacity:.45; cursor:not-allowed; }
+  .layouts { display:flex; flex-wrap:wrap; gap:8px; }
+  .layouts button { font:inherit; font-size:.9rem; padding:8px 12px; border-radius:8px; border:1px solid var(--line); background:var(--card); color:var(--ink); cursor:pointer; }
+  .layouts button.on { border-color:var(--accent); background:var(--accent); color:#fff; }
+  label.inline { display:flex; align-items:center; gap:8px; font-size:.9rem; color:var(--muted); }
+  .stage { margin-top:16px; text-align:center; }
+  canvas { max-width:100%; max-height:65vh; border-radius:6px; cursor:pointer; box-shadow:0 1px 6px rgba(0,0,0,.15); }
+  .hint { font-size:.85rem; color:var(--muted); margin-top:8px; }
+  .msg { font-size:.9rem; color:var(--muted); min-height:1.5em; margin-top:8px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Photo Combiner</h1>
+  <p class="sub">Combine 1–6 photos into a single image.</p>
+
+  <!-- Step 1: upload -->
+  <section id="step1" class="card">
+    <label class="drop">
+      <input id="file" type="file" accept="image/*" multiple>
+      <strong>Tap to choose photos</strong><br>
+      <span class="hint">Pick 1 to 6 images from your device</span>
+    </label>
+    <div id="thumbs" class="thumbs"></div>
+    <div class="row">
+      <span id="count" class="hint">0 / 6 selected</span>
+      <span class="spacer"></span>
+      <button id="next" class="btn primary" disabled>Next: Arrange →</button>
+    </div>
+  </section>
+
+  <!-- Step 2: arrange -->
+  <section id="step2" class="card hidden">
+    <div class="layouts" id="layouts"></div>
+    <div class="row">
+      <label class="inline">Gap <input id="gap" type="range" min="0" max="60" value="12"></label>
+      <label class="inline">Background <input id="bgc" type="color" value="#ffffff"></label>
+    </div>
+    <div class="stage"><canvas id="canvas"></canvas></div>
+    <p class="hint" id="swapHint">Tap one photo, then another, to swap their positions.</p>
+    <div class="row">
+      <button id="back" class="btn">← Back</button>
+      <span class="spacer"></span>
+      <button id="share" class="btn">Share</button>
+      <button id="download" class="btn primary">Download</button>
+    </div>
+    <p class="msg" id="msg"></p>
+  </section>
+</main>
+
+<script>
+const MAX = 6, OUT_W = 2400;
+const $ = id => document.getElementById(id);
+let imgs = [];        // { url, el } in display order
+let perRow = 1;       // images per row
+let selected = -1;    // index chosen for swapping
+let rects = [];       // drawn rects for hit testing
+
+// ---------- Step 1 ----------
+$('file').addEventListener('change', async e => {
+  const files = [...e.target.files].filter(f => f.type.startsWith('image/'));
+  e.target.value = '';
+  const room = MAX - imgs.length;
+  if (files.length > room) alert(`Only ${MAX} photos allowed — extra ones were skipped.`);
+  for (const f of files.slice(0, room)) {
+    const url = URL.createObjectURL(f);
+    const el = new Image();
+    el.src = url;
+    try { await el.decode(); imgs.push({ url, el }); }
+    catch { URL.revokeObjectURL(url); }
+  }
+  renderThumbs();
+});
+
+function renderThumbs() {
+  $('thumbs').innerHTML = '';
+  imgs.forEach((im, i) => {
+    const d = document.createElement('div');
+    d.innerHTML = `<img src="${im.url}" alt=""><button aria-label="Remove">✕</button>`;
+    d.querySelector('button').onclick = () => { URL.revokeObjectURL(im.url); imgs.splice(i, 1); renderThumbs(); };
+    $('thumbs').appendChild(d);
+  });
+  $('count').textContent = `${imgs.length} / ${MAX} selected`;
+  $('next').disabled = imgs.length === 0;
+}
+
+$('next').onclick = () => {
+  perRow = imgs.length <= 3 ? imgs.length : Math.ceil(imgs.length / 2);
+  selected = -1;
+  buildLayouts();
+  show(2);
+};
+$('back').onclick = () => show(1);
+
+function show(n) {
+  $('step1').classList.toggle('hidden', n !== 1);
+  $('step2').classList.toggle('hidden', n !== 2);
+  $('msg').textContent = '';
+  if (n === 2) draw();
+}
+
+// ---------- Step 2 ----------
+function layoutName(k, n) {
+  if (k === 1) return n === 1 ? 'Single' : 'Stacked (on top)';
+  if (k === n) return 'Side by side';
+  return `${k} per row`;
+}
+
+function buildLayouts() {
+  const n = imgs.length;
+  $('layouts').innerHTML = '';
+  $('swapHint').classList.toggle('hidden', n < 2);
+  for (let k = 1; k <= n; k++) {
+    if (n === 1 && k > 1) break;
+    const b = document.createElement('button');
+    b.textContent = layoutName(k, n);
+    b.className = k === perRow ? 'on' : '';
+    b.onclick = () => { perRow = k; buildLayouts(); draw(); };
+    $('layouts').appendChild(b);
+  }
+}
+
+// Rows of images share a height so every orientation fits without cropping.
+function draw() {
+  const gap = +$('gap').value, c = $('canvas'), ctx = c.getContext('2d');
+  const rows = [];
+  for (let i = 0; i < imgs.length; i += perRow) rows.push(imgs.slice(i, i + perRow).map((im, j) => i + j));
+
+  const plan = rows.map(r => {
+    const ratios = r.map(i => imgs[i].el.naturalWidth / imgs[i].el.naturalHeight);
+    const h = (OUT_W - gap * (r.length + 1)) / ratios.reduce((a, b) => a + b, 0);
+    return { r, ratios, h };
+  });
+  c.width = OUT_W;
+  c.height = Math.round(plan.reduce((s, p) => s + p.h, 0) + gap * (plan.length + 1));
+
+  ctx.fillStyle = $('bgc').value;
+  ctx.fillRect(0, 0, c.width, c.height);
+  rects = [];
+  let y = gap;
+  for (const p of plan) {
+    let x = gap;
+    p.r.forEach((i, j) => {
+      const w = p.ratios[j] * p.h;
+      ctx.drawImage(imgs[i].el, x, y, w, p.h);
+      rects.push({ i, x, y, w, h: p.h });
+      if (i === selected) {
+        ctx.lineWidth = 12; ctx.strokeStyle = '#2f6fed';
+        ctx.strokeRect(x + 6, y + 6, w - 12, p.h - 12);
+      }
+      x += w + gap;
+    });
+    y += p.h + gap;
+  }
+}
+
+$('canvas').addEventListener('click', e => {
+  if (imgs.length < 2) return;
+  const c = e.currentTarget, b = c.getBoundingClientRect();
+  const x = (e.clientX - b.left) * c.width / b.width, y = (e.clientY - b.top) * c.height / b.height;
+  const hit = rects.find(r => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
+  if (!hit) return;
+  if (selected === -1) selected = hit.i;
+  else {
+    [imgs[selected], imgs[hit.i]] = [imgs[hit.i], imgs[selected]];
+    selected = -1;
+  }
+  draw();
+});
+$('gap').oninput = draw;
+$('bgc').oninput = draw;
+
+// ---------- Export ----------
+function getBlob() {
+  const s = selected; selected = -1; draw(); selected = s;   // export without highlight
+  return new Promise(res => $('canvas').toBlob(b => { draw(); res(b); }, 'image/jpeg', 0.92));
+}
+
+$('download').onclick = async () => {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(await getBlob());
+  a.download = `combined-${Date.now()}.jpg`;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+};
+
+$('share').onclick = async () => {
+  const file = new File([await getBlob()], 'combined.jpg', { type: 'image/jpeg' });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Combined photo' }); }
+    catch (err) { if (err.name !== 'AbortError') $('msg').textContent = 'Sharing failed.'; }
+  } else {
+    $('msg').textContent = 'Sharing isn’t supported in this browser — use Download instead.';
+  }
+};
+</script>
+</body>
+</html>
